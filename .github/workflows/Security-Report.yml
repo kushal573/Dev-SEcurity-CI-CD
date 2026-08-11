@@ -1,0 +1,71 @@
+name: Security Remediation Scan
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+    inputs:
+      target_domain:
+        description: "Domain to scan"
+        required: false
+        default: "agent.keepme.ai"
+  schedule:
+    # Optional: run daily at 03:00 UTC in addition to every push
+    - cron: "0 3 * * *"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+env:
+  TARGET_DOMAIN: ${{ github.event.inputs.target_domain || 'agent.keepme.ai' }}
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install scanning tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y curl openssl dnsutils nmap
+
+      - name: Make scan script executable
+        run: chmod +x scripts/security_scan.sh
+
+      - name: Run security scan
+        id: scan
+        run: |
+          ./scripts/security_scan.sh "${{ env.TARGET_DOMAIN }}" report.html
+        continue-on-error: true   # capture result but still publish the report
+
+      - name: Upload HTML report as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-report-${{ github.run_number }}
+          path: report.html
+          retention-days: 90
+
+      # ---- Optional: publish to GitHub Pages so you get a shareable URL ----
+      - name: Prepare Pages content
+        run: |
+          mkdir -p pages_out
+          cp report.html pages_out/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages_out
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Fail pipeline if any check failed
+        if: steps.scan.outcome == 'failure'
+        run: |
+          echo "::error::Security scan found FAIL items. See uploaded report.html / GitHub Pages link for details."
+          exit 1
